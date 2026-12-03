@@ -73,5 +73,33 @@ class SteamRoutingTests(unittest.TestCase):
         self.assertIn("-s 172.20.0.0/24", rendered[2])
 
 
+class VpsIpTests(unittest.TestCase):
+    def setUp(self):
+        app._vps_ip_cache.update(ip="", source="", ts=0.0)
+
+    @patch.object(app, "PUBLIC_IP", "203.0.113.7")
+    def test_env_override_wins(self):
+        self.assertEqual(app.get_vps_ip(), ("203.0.113.7", "env"))
+
+    @patch.object(app, "PUBLIC_IP", "")
+    @patch.object(app, "WAN_IFACE", "eth0")
+    @patch.object(app, "_lookup_ipv4", return_value="")
+    @patch.object(app, "run_argv", return_value=(
+        "2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global eth0\n"
+        "2: eth0    inet 172.232.147.23/24 brd 172.232.147.255 scope global eth0"))
+    def test_reads_public_address_from_wan_iface(self, *_):
+        self.assertEqual(app.get_vps_ip(), ("172.232.147.23", "eth0"))
+
+    @patch.object(app, "PUBLIC_IP", "")
+    @patch.object(app, "run_argv", return_value="2: eth0    inet 10.0.0.5/24 scope global eth0")
+    @patch.object(app, "_lookup_ipv4", return_value="198.51.100.4")
+    def test_falls_back_to_lookup_behind_nat(self, *_):
+        self.assertEqual(app.get_vps_ip(), ("198.51.100.4", "lookup"))
+
+    def test_rejects_private_and_garbage(self):
+        self.assertEqual(app._public_ipv4("192.168.1.1"), "")
+        self.assertEqual(app._public_ipv4("<html>"), "")
+
+
 if __name__ == "__main__":
     unittest.main()

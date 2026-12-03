@@ -39,6 +39,7 @@ nano /etc/systemd/system/portman.service
 | `DEST_IP` | Default WireGuard peer IP (e.g. `10.10.0.2`) |
 | `WAN_IFACE` | VPS internet interface (find with `ip route \| grep default`) |
 | `SECRET_KEY` | Any random string for Flask sessions |
+| `PUBLIC_IP` | *(optional)* VPS public IP shown in the dashboard header. If unset, portman reads it from `WAN_IFACE`, falling back to an external lookup (`PUBLIC_IP_LOOKUP_URL`, default `https://api.ipify.org`; set it empty to disable) |
 
 ```bash
 systemctl daemon-reload

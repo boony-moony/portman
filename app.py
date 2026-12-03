@@ -34,6 +34,8 @@ PASSWORD_HASH = generate_password_hash(os.environ.get("PORTMAN_PASS", "admin"))
 DEFAULT_DEST_IP = os.environ.get("DEST_IP", "")
 WAN_IFACE     = os.environ.get("WAN_IFACE", "eth0")
 DEMO_MODE     = os.environ.get("DEMO_MODE", "").lower() in ("1", "true", "yes")
+PUBLIC_IP     = os.environ.get("PUBLIC_IP", "").strip()
+PUBLIC_IP_LOOKUP_URL = os.environ.get("PUBLIC_IP_LOOKUP_URL", "https://api.ipify.org")
 
 def demo_block():
     """Return a 403 response if running in demo mode."""
@@ -440,6 +442,59 @@ iptables -C FORWARD -d "$SOURCE_CIDR" -i "$WG_IFACE" -m conntrack --ctstate ESTA
 echo "Portman Steam routing active for $SOURCE_CIDR via $WG_IFACE (table $ROUTE_TABLE)"
 '''
 
+# ── VPS public IP ────────────────────────────────────────────────────────────
+
+_vps_ip_cache = {"ip": "", "source": "", "ts": 0.0}
+VPS_IP_TTL = 600  # seconds
+
+def _public_ipv4(value):
+    """Return value if it is a global (public) IPv4 address, else ''."""
+    try:
+        addr = ipaddress.IPv4Address(str(value).strip())
+    except (ipaddress.AddressValueError, ValueError):
+        return ""
+    return str(addr) if addr.is_global else ""
+
+def _iface_ipv4(iface):
+    """First global IPv4 address bound to iface, or ''."""
+    if not _valid_iface(iface):
+        return ""
+    try:
+        out = run_argv(["ip", "-4", "-o", "addr", "show", "dev", iface], check=False)
+    except Exception:
+        return ""
+    for m in re.finditer(r"inet (\d+\.\d+\.\d+\.\d+)/", out):
+        ip = _public_ipv4(m.group(1))
+        if ip:
+            return ip
+    return ""
+
+def _lookup_ipv4():
+    """Ask an external service which IPv4 we egress from (VPS behind NAT)."""
+    if not PUBLIC_IP_LOOKUP_URL:
+        return ""
+    try:
+        req = urllib.request.Request(PUBLIC_IP_LOOKUP_URL, headers={"User-Agent": "portman"})
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            return _public_ipv4(resp.read(64).decode("ascii", "ignore"))
+    except Exception:
+        return ""
+
+def get_vps_ip(force=False):
+    """Public IPv4 of this VPS: PUBLIC_IP env, else WAN_IFACE address, else external lookup."""
+    override = _public_ipv4(PUBLIC_IP) or PUBLIC_IP
+    if override:
+        return override, "env"
+    now = time.time()
+    if not force and _vps_ip_cache["ip"] and now - _vps_ip_cache["ts"] < VPS_IP_TTL:
+        return _vps_ip_cache["ip"], _vps_ip_cache["source"]
+    ip, source = _iface_ipv4(WAN_IFACE), WAN_IFACE
+    if not ip:
+        ip, source = _lookup_ipv4(), "lookup"
+    if ip:
+        _vps_ip_cache.update(ip=ip, source=source, ts=now)
+    return ip, source if ip else ""
+
 # ── Routes — main app ────────────────────────────────────────────────────────
 
 @app.route("/")
@@ -448,6 +503,14 @@ def index():
     settings = normalized_settings()
     cf_enabled = settings.get("cloudflare_enabled", False)
     return HTML_PAGE         .replace("__CF_ENABLED__", "true" if cf_enabled else "false")         .replace("__DEMO_MODE__", "true" if DEMO_MODE else "false")
+
+@app.route("/api/vps-ip", methods=["GET"])
+@auth.login_required
+def api_vps_ip():
+    ip, source = get_vps_ip(force=request.args.get("refresh") == "1")
+    if not ip:
+        return jsonify({"ok": False, "error": "could not determine public IP (set PUBLIC_IP env)"})
+    return jsonify({"ok": True, "ip": ip, "source": source})
 
 @app.route("/api/rules", methods=["GET"])
 @auth.login_required
@@ -1359,6 +1422,10 @@ const DEMO_MODE   = __DEMO_MODE__;
   loadZoneRecords();
   if (DEMO_MODE) document.getElementById('cf-demo-banner').style.display = 'block';
   fetch('/api/cf/config').then(function(r){return r.json();}).then(function(d){ if(d.ok && d.zone_name) document.getElementById('zone-name').value = d.zone_name; });
+  fetch('/api/vps-ip').then(function(r){return r.json();}).then(function(d){
+    var f = document.getElementById('linode-ip');
+    if (d.ok && f && !f.value) f.value = d.ip;
+  });
 })();
 
 function toggleGeyser() {
@@ -1578,6 +1645,20 @@ HTML_PAGE = """<!DOCTYPE html>
   }
   .btn-settings:hover, .btn-settings.active { border-color: var(--accent); color: var(--accent); }
   .btn-cf:hover { border-color: #f6821f; color: #f6821f; }
+  .vps-ip {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 4px 10px;
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    color: var(--text);
+    cursor: pointer;
+    transition: border-color 0.15s;
+  }
+  .vps-ip:hover { border-color: var(--accent); }
+  .vps-ip .vps-ip-label { color: var(--muted); text-transform: uppercase; font-size: 0.62rem; letter-spacing: 1px; margin-right: 4px; }
+  .vps-ip.err #vps-ip-value { color: var(--accent2); }
 
   .settings-bar {
     background: var(--surface);
@@ -1729,6 +1810,9 @@ HTML_PAGE = """<!DOCTYPE html>
 <header>
   <h1>portman</h1>
   <span class="subtitle">iptables DNAT manager &mdash; """ + (DEFAULT_DEST_IP or "set DEST_IP env") + """</span>
+  <button class="vps-ip" id="vps-ip" onclick="copyVpsIp()" title="VPS public IP — click to copy">
+    <span class="vps-ip-label">vps</span> <span id="vps-ip-value">…</span>
+  </button>
   <div class="header-btns">
     <button class="btn-settings" id="settings-btn" onclick="toggleSettings()">settings</button>
     <a href="/cloudflare" class="btn-cf" id="cf-btn" style="display:none">cloudflare</a>
@@ -1829,7 +1913,39 @@ let rules    = [];
 let editMode = false;
 let editIdx  = -1;
 
+let VPS_IP = '';
+
+async function loadVpsIp() {
+  var el = document.getElementById('vps-ip');
+  var val = document.getElementById('vps-ip-value');
+  try {
+    var d = await (await fetch('/api/vps-ip')).json();
+    if (d.ok) {
+      VPS_IP = d.ip;
+      val.textContent = d.ip;
+      el.classList.remove('err');
+      el.title = 'VPS public IP (' + d.source + ') — click to copy';
+    } else {
+      val.textContent = 'unknown';
+      el.classList.add('err');
+      el.title = d.error || 'could not determine public IP';
+    }
+  } catch (e) {
+    val.textContent = 'unknown';
+    el.classList.add('err');
+  }
+}
+
+function copyVpsIp() {
+  if (!VPS_IP) { toast('public IP unknown — set PUBLIC_IP env', false); return; }
+  navigator.clipboard.writeText(VPS_IP).then(
+    function() { toast('copied ' + VPS_IP, true); },
+    function() { toast(VPS_IP, true); }
+  );
+}
+
 async function init() {
+  loadVpsIp();
   await Promise.all([loadRules(), loadSettings()]);
   if (CF_ENABLED) document.getElementById('cf-btn').style.display = 'inline-block';
   if (DEMO_MODE) {
