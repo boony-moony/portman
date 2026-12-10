@@ -1,3 +1,13 @@
+## Project Status & Feedback
+
+This project is actively developed and improved over time.
+
+I originally built it to solve problems I encountered myself and made it publicly available in the hope that others might find it useful.
+
+Feedback, feature suggestions and bug reports are always appreciated. If something doesn't work for your setup, or you have an idea that could make the project better, feel free to open an issue, start a discussion or send me an email at [mrboony@linuslinus.com](mailto:mrboony@linuslinus.com).
+
+Even if you simply want to share your experience using the project, I'd love to hear from you!
+
 # portman
 
 Lightweight web UI for managing iptables DNAT port forwarding on a Linux VPS. Built for the homelab setup where a VPS acts as a public entry point, forwarding traffic through WireGuard to a home server.
